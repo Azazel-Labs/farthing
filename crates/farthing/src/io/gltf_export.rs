@@ -3,10 +3,10 @@ use crate::image::Texture;
 use crate::reduce::optimize::optimize_mesh;
 use crate::{Error, Mesh, Result, Scene};
 use glam::{Mat4, Vec3};
-use polysmelt::meshopt::{
-    ExpMode, encode_filter_color, encode_filter_exp, encode_filter_quat, encode_index_buffer,
-    encode_oct8, encode_vertex_buffer_level,
-};
+use polysmelt::gltf::CompressOptions;
+pub use polysmelt::gltf::CompressReport;
+pub use polysmelt::meshopt::{ExpMode, Quantization, TriangleOrder};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -35,15 +35,16 @@ pub struct ExportTextures {
 }
 
 /// Which meshoptimizer compression extension [`GlbOptions::compress`] writes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MeshoptCodec {
     /// `EXT_meshopt_compression`, attribute codec version 0: what most viewers read today.
     #[default]
     Ext,
     /// `KHR_meshopt_compression`, attribute codec version 1: smaller vertex data, and the
-    /// `COLOR` filter for quantized vertex colors. `level` is how hard the encoder searches,
-    /// as meshoptimizer's `meshopt_encodeVertexBufferLevel`: 0 is fastest, 2 is its default
-    /// and 3 also tries the 32-bit XOR deltas that suit floats (higher values encode as 3).
+    /// `COLOR` filter for quantized vertex colors (three.js r183 or later). `level` is how hard
+    /// the encoder searches, as meshoptimizer's `meshopt_encodeVertexBufferLevel`: 0 is
+    /// fastest, 2 is its default and 3 also tries the 32-bit XOR deltas that suit floats
+    /// (higher values encode as 3).
     Khr {
         /// Encoder effort, 0 to 3.
         level: u8,
@@ -61,66 +62,150 @@ impl MeshoptCodec {
             MeshoptCodec::Khr { .. } => "KHR_meshopt_compression",
         }
     }
+}
 
-    fn encode_vertices(self, data: &[u8], stride: usize) -> Vec<u8> {
-        match self {
-            MeshoptCodec::Ext => encode_vertex_buffer_level(data, stride, 2, 0),
-            MeshoptCodec::Khr { level } => {
-                encode_vertex_buffer_level(data, stride, level.min(9), 1)
-            }
+/// How [`glb_bytes_with`] encodes geometry. The default writes plain float attributes that
+/// any glTF reader opens; [`GlbOptions::compact`] and [`GlbOptions::compact_khr`] turn
+/// everything on. With `serde`, fields left out of a settings file take their defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlbOptions {
+    /// Quantized attributes. With `compress`, every stream is quantized to [`GlbOptions::bits`]
+    /// through meshoptimizer's filters, as gltfpack does ([`compress_glb`]): positions and
+    /// texture coordinates stay floats through the exponential filter, so skinned and morphed
+    /// meshes are quantized too and no node matrix changes; normals and tangents go through
+    /// the octahedral filter, colors through the `COLOR` filter (`KHR_meshopt_compression`),
+    /// joint weights to bytes, morph target deltas through the exponential filter, rotation
+    /// keys through the quaternion filter and translation and scale keys through the
+    /// exponential one, and animation tracks that hardly move keep one key. Without
+    /// `compress`: `KHR_mesh_quantization` integers, positions as 16-bit (the dequantizing
+    /// scale and offset folded into each instance's node matrix; skinned and morphed meshes
+    /// keep float positions), normals and tangents as 8-bit, and texture coordinates and
+    /// colors within [0, 1] as 16-bit normalized.
+    pub quantize: bool,
+    /// Bits per stream when `quantize` and `compress` are both on: polysmelt's
+    /// [`Quantization`], whose fields mean what gltfpack's `-vp -vt -vn -vc -ar -at -as` flags
+    /// do, with an exponent mode per exponential stream. The default is
+    /// [`GlbOptions::LOW_END`].
+    pub bits: Quantization,
+    /// meshoptimizer compression (the extension [`GlbOptions::codec`] picks): vertex, index,
+    /// animation and inverse bind matrix data through meshoptimizer's codecs, by
+    /// [`compress_glb`]. The file then requires the extension (three.js:
+    /// `GLTFLoader.setMeshoptDecoder`).
+    pub compress: bool,
+    /// The compression extension `compress` writes.
+    pub codec: MeshoptCodec,
+    /// Reorder meshes for the GPU and for compression. With `compress`, identical vertices
+    /// are welded and each mesh goes in vertex cache order aiming for
+    /// [`GlbOptions::order`], then its vertices by first use, as gltfpack does. Without:
+    /// [`optimize_mesh`] (vertex cache, overdraw and vertex fetch order).
+    pub optimize: bool,
+    /// The triangle order `optimize` aims for when compressing: [`TriangleOrder::Strip`] (the
+    /// default) compresses smallest, as gltfpack's `-cc`; [`TriangleOrder::Cache`] suits the
+    /// GPU's vertex cache best, as gltfpack's `-c`.
+    pub order: TriangleOrder,
+}
+
+impl Default for GlbOptions {
+    /// Plain floats, uncompressed, in the order given; [`GlbOptions::LOW_END`] bits and strip
+    /// order ready for when quantization, compression and reordering are turned on.
+    fn default() -> Self {
+        GlbOptions {
+            quantize: false,
+            bits: Self::LOW_END,
+            compress: false,
+            codec: MeshoptCodec::Ext,
+            optimize: false,
+            order: TriangleOrder::Strip,
         }
     }
 }
 
-/// How [`glb_bytes_with`] encodes geometry. The default writes plain float attributes that
-/// any glTF reader opens; [`GlbOptions::compact`] turns everything on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct GlbOptions {
-    /// `KHR_mesh_quantization`: positions as 16-bit integers (the dequantizing scale and offset
-    /// folded into each instance's node matrix), normals and tangents as 8-bit, and texture
-    /// coordinates and colors within [0, 1] as 16-bit normalized. Skinned and morphed meshes
-    /// keep float positions, since their node matrices can't carry the dequantization.
-    pub quantize: bool,
-    /// meshoptimizer compression (the extension [`GlbOptions::codec`] picks): vertex, index,
-    /// animation and inverse bind matrix data through meshoptimizer's codecs. With `quantize`
-    /// it also applies its lossy filters: octahedral for normals and tangents, quaternion
-    /// (12 bits) for rotation keys, exponential (16 bits) for translation and scale keys, and
-    /// with `KHR_meshopt_compression` the color filter (12 bits) for vertex colors. The file
-    /// then requires the extension (three.js: `GLTFLoader.setMeshoptDecoder`).
-    pub compress: bool,
-    /// The compression extension `compress` writes.
-    pub codec: MeshoptCodec,
-    /// Reorders each mesh's triangles for the vertex cache and for overdraw, and its vertices
-    /// by first use ([`optimize_mesh`]); compression works best on that order.
-    pub optimize: bool,
-}
-
 impl GlbOptions {
-    /// Quantized, compressed and optimized: the smallest files, for viewers that support
-    /// both extensions (three.js, Babylon.js and others that read gltfpack's output).
+    /// Bits for low-end targets: 12-bit positions and texture coordinates, 8-bit normals,
+    /// tangents, colors and joint weights, 12-bit morph target position deltas, 10-bit
+    /// rotation keys and 14-bit translation and scale keys, with gltfpack's `-cc` exponent
+    /// modes.
+    pub const LOW_END: Quantization = Quantization {
+        position: 12,
+        texcoord: 12,
+        normal: 8,
+        tangent: 8,
+        color: 8,
+        weights: 8,
+        morph: 12,
+        rotation: 10,
+        translation: 14,
+        scale: 14,
+        ..Quantization::DEFAULT
+    };
+
+    /// Quantized at [`GlbOptions::LOW_END`] bits, compressed with `EXT_meshopt_compression`
+    /// and reordered in strip order: the smallest files the most viewers read (three.js,
+    /// Babylon.js and others that read gltfpack's output; gltfpack's `-cc`).
     pub fn compact() -> Self {
         GlbOptions {
             quantize: true,
             compress: true,
-            codec: MeshoptCodec::Ext,
             optimize: true,
+            ..Self::default()
         }
     }
 
-    /// [`GlbOptions::compact`] with `KHR_meshopt_compression` ([`MeshoptCodec::KHR`]):
-    /// smaller still, for viewers that read the newer extension.
+    /// [`GlbOptions::compact`] with `KHR_meshopt_compression` ([`MeshoptCodec::KHR`], level 3):
+    /// smaller still, for viewers that read the newer extension (three.js r183 or later;
+    /// gltfpack's `-cz`).
     pub fn compact_khr() -> Self {
         GlbOptions {
             codec: MeshoptCodec::KHR,
             ..Self::compact()
         }
     }
+
+    /// What polysmelt compresses with under these options (`compress` aside: [`compress_glb`]
+    /// always compresses).
+    pub fn compress_options(&self) -> CompressOptions {
+        let mut o = match self.codec {
+            MeshoptCodec::Ext => CompressOptions::EXT,
+            MeshoptCodec::Khr { level } => CompressOptions::KHR.level(level.min(3)),
+        };
+        if self.quantize {
+            o = o.quantize(self.bits);
+        }
+        if self.optimize {
+            o = o.reorder(self.order);
+        }
+        o
+    }
 }
+
+/// Re-encodes any glTF or GLB (already compressed or not) with meshoptimizer compression under
+/// `options`, as gltfpack would: the extension [`GlbOptions::codec`] picks, quantized to
+/// [`GlbOptions::bits`] when `quantize` is on and reordered when `optimize` is (`compress`
+/// itself is implied). The same input and options give the same bytes on every platform and
+/// thread count while [`ENCODER_VERSION`] stays the same.
+pub fn compress_glb(bytes: &[u8], options: &GlbOptions) -> Result<Vec<u8>> {
+    compress_glb_report(bytes, options).map(|(glb, _)| glb)
+}
+
+/// [`compress_glb`], with what each encoded buffer view holds: its semantic, element count,
+/// bytes before, after quantizing and after encoding, bits, filter and exponent mode.
+pub fn compress_glb_report(
+    bytes: &[u8],
+    options: &GlbOptions,
+) -> Result<(Vec<u8>, CompressReport)> {
+    polysmelt::gltf::compress_report(bytes, options.compress_options())
+        .map_err(|e| Error::InvalidInput(e.to_string()))
+}
+
+/// The version of what [`compress_glb`] writes: two runs with the same input, options and
+/// `ENCODER_VERSION` give the same bytes, so it belongs in the key of a cache of compressed
+/// output.
+pub const ENCODER_VERSION: u32 = polysmelt::meshopt::ENCODER_VERSION;
 
 const ARRAY_BUFFER: u32 = 34962;
 const ELEMENT_ARRAY_BUFFER: u32 = 34963;
 const I8: u32 = 5120;
-const I16: u32 = 5122;
 const U16: u32 = 5123;
 const U32: u32 = 5125;
 const F32: u32 = 5126;
@@ -129,12 +214,6 @@ struct Bin {
     data: Vec<u8>,
     views: Vec<Value>,
     accessors: Vec<Value>,
-    /// Encode vertex, index and animation views with this meshopt extension.
-    compress: Option<MeshoptCodec>,
-    /// Apply meshopt's lossy filters (quantization was asked for).
-    filters: bool,
-    /// Size of the fallback buffer the compressed views decode into.
-    fallback: usize,
     /// An accessor uses a type only `KHR_mesh_quantization` allows.
     quantized: bool,
 }
@@ -155,66 +234,23 @@ impl Bin {
         self.views.push(v);
         self.views.len() - 1
     }
-    /// A view whose `raw_len` bytes decode from `encoded` (in the binary chunk) into the
-    /// fallback buffer; `ext` holds the codec's mode and layout.
-    fn compressed_view(
-        &mut self,
-        codec: MeshoptCodec,
-        raw_len: usize,
-        encoded: &[u8],
-        mut ext: Value,
-        target: Option<u32>,
-    ) -> usize {
-        self.data.resize(align4(self.data.len()), 0);
-        ext["buffer"] = json!(0);
-        ext["byteOffset"] = json!(self.data.len());
-        ext["byteLength"] = json!(encoded.len());
-        self.data.extend_from_slice(encoded);
-        self.fallback = align4(self.fallback);
-        let mut v = json!({
-            "buffer": 1, "byteOffset": self.fallback, "byteLength": raw_len,
-            "extensions": { codec.extension(): ext }
-        });
-        if let Some(t) = target {
-            v["target"] = json!(t);
-        }
-        self.views.push(v);
-        self.fallback += raw_len;
-        self.views.len() - 1
-    }
-    /// A view of `stride`-byte elements, through the attribute codec when compressing (with
-    /// `filter` applied on decode); `target` is set for vertex attributes, which also get a
-    /// byte stride.
-    fn elements_view(
-        &mut self,
-        bytes: &[u8],
-        stride: usize,
-        filter: Option<&str>,
-        target: Option<u32>,
-    ) -> usize {
-        let view = if let Some(codec) = self.compress {
-            let mut ext = json!({ "byteStride": stride, "count": bytes.len() / stride, "mode": "ATTRIBUTES" });
-            if let Some(f) = filter {
-                ext["filter"] = json!(f);
-            }
-            let encoded = codec.encode_vertices(bytes, stride);
-            self.compressed_view(codec, bytes.len(), &encoded, ext, target)
-        } else {
-            self.view(bytes, target)
-        };
+    /// A view of `stride`-byte elements; `target` is set for vertex attributes, which also
+    /// get a byte stride.
+    fn elements_view(&mut self, bytes: &[u8], stride: usize, target: Option<u32>) -> usize {
+        let view = self.view(bytes, target);
         if target.is_some() {
             self.views[view]["byteStride"] = json!(stride);
         }
         view
     }
     /// A vertex attribute view of `stride`-byte elements.
-    fn attribute_view(&mut self, bytes: &[u8], stride: usize, filter: Option<&str>) -> usize {
-        self.elements_view(bytes, stride, filter, Some(ARRAY_BUFFER))
+    fn attribute_view(&mut self, bytes: &[u8], stride: usize) -> usize {
+        self.elements_view(bytes, stride, Some(ARRAY_BUFFER))
     }
     /// Floats in elements of `comps`, outside vertex data (animation keys, matrices).
     fn floats_view(&mut self, data: &[f32], comps: usize) -> usize {
         let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-        self.elements_view(&bytes, 4 * comps, None, None)
+        self.elements_view(&bytes, 4 * comps, None)
     }
     fn accessor(
         &mut self,
@@ -234,7 +270,7 @@ impl Bin {
     }
     fn accessor_f32(&mut self, data: &[f32], comps: usize, kind: &str, minmax: bool) -> usize {
         let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-        let view = self.attribute_view(&bytes, 4 * comps, None);
+        let view = self.attribute_view(&bytes, 4 * comps);
         let count = data.len() / comps;
         let a = self.accessor(view, F32, false, count, kind);
         if minmax && count > 0 {
@@ -264,40 +300,21 @@ impl Bin {
             .chunks_exact(comps)
             .flat_map(|c| (0..padded).flat_map(|i| c.get(i).copied().unwrap_or(0).to_le_bytes()))
             .collect();
-        let view = self.attribute_view(&bytes, 2 * padded, None);
+        let view = self.attribute_view(&bytes, 2 * padded);
         self.accessor(view, U16, normalized, data.len() / comps, kind)
     }
-    /// Unit vectors (with a fourth component for tangents) as normalized bytes, through the
-    /// octahedral filter when compressing.
+    /// Unit vectors (with a fourth component for tangents) as normalized bytes.
     fn accessor_unit8(&mut self, v: &[[f32; 4]], kind: &str) -> usize {
-        let filter = self.compress.is_some().then_some("OCTAHEDRAL");
         let bytes: Vec<u8> = v
             .iter()
             .flat_map(|&[x, y, z, w]| {
-                if filter.is_some() {
-                    encode_oct8([x, y, z], w)
-                } else {
-                    let n = Vec3::new(x, y, z).normalize_or_zero();
-                    [n.x, n.y, n.z, w].map(|c| (c.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8)
-                }
+                let n = Vec3::new(x, y, z).normalize_or_zero();
+                [n.x, n.y, n.z, w].map(|c| (c.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8)
             })
             .collect();
-        let view = self.attribute_view(&bytes, 4, filter);
+        let view = self.attribute_view(&bytes, 4);
         self.quantized = true;
         self.accessor(view, I8, true, v.len(), kind)
-    }
-    /// RGBA colors in [0, 1] as normalized 16-bit, through the `COLOR` filter (12 bits) when
-    /// compressing with `KHR_meshopt_compression`, else plain.
-    fn accessor_color16(&mut self, colors: &[f32], plain: &[u16]) -> usize {
-        if !matches!(self.compress, Some(MeshoptCodec::Khr { .. })) {
-            return self.accessor_u16(plain, 4, 4, "VEC4", true);
-        }
-        let rgba: Vec<[f32; 4]> = colors
-            .chunks_exact(4)
-            .map(|c| [c[0], c[1], c[2], c[3]])
-            .collect();
-        let view = self.attribute_view(&encode_filter_color(&rgba, 8, 12), 8, Some("COLOR"));
-        self.accessor(view, U16, true, rgba.len(), "VEC4")
     }
     /// Triangle indices, 16-bit when every vertex fits.
     fn accessor_indices(&mut self, data: &[u32], vertex_count: usize) -> usize {
@@ -314,24 +331,11 @@ impl Bin {
         } else {
             data.iter().flat_map(|i| i.to_le_bytes()).collect()
         };
-        let view = if let Some(codec) = self.compress {
-            let ext = json!({ "byteStride": stride, "count": data.len(), "mode": "TRIANGLES" });
-            self.compressed_view(
-                codec,
-                bytes.len(),
-                &encode_index_buffer(data),
-                ext,
-                Some(ELEMENT_ARRAY_BUFFER),
-            )
-        } else {
-            self.view(&bytes, Some(ELEMENT_ARRAY_BUFFER))
-        };
+        let view = self.view(&bytes, Some(ELEMENT_ARRAY_BUFFER));
         self.accessor(view, component, false, data.len(), "SCALAR")
     }
     /// An animation sampler: its key times (one accessor per distinct run of times, shared)
-    /// and its values, flattened to `comps` floats each. With compression and filters,
-    /// rotations (`comps` 4) go through the quaternion filter and the rest through the
-    /// exponential one; cubic spline tangents stay exact.
+    /// and its values, flattened to `comps` floats each.
     fn sampler<T: Copy>(
         &mut self,
         times_cache: &mut HashMap<Vec<u32>, usize>,
@@ -354,25 +358,8 @@ impl Bin {
         };
         let values: Vec<f32> = curve.values.iter().flat_map(|&v| flatten(v)).collect();
         let kind = if comps == 4 { "VEC4" } else { "VEC3" };
-        let filtered = self.compress.is_some()
-            && self.filters
-            && !matches!(curve.interpolation, Interpolation::CubicSpline);
-        let output = if filtered && comps == 4 {
-            let q: Vec<[f32; 4]> = values
-                .chunks_exact(4)
-                .map(|c| [c[0], c[1], c[2], c[3]])
-                .collect();
-            let view = self.elements_view(&encode_filter_quat(&q, 12), 8, Some("QUATERNION"), None);
-            // Rotation outputs may be normalized shorts in core glTF.
-            self.accessor(view, I16, true, q.len(), kind)
-        } else if filtered {
-            let bytes = encode_filter_exp(&values, 4 * comps, 16, ExpMode::SharedComponent);
-            let view = self.elements_view(&bytes, 4 * comps, Some("EXPONENTIAL"), None);
-            self.accessor(view, F32, false, curve.values.len(), kind)
-        } else {
-            let view = self.floats_view(&values, comps);
-            self.accessor(view, F32, false, curve.values.len(), kind)
-        };
+        let view = self.floats_view(&values, comps);
+        let output = self.accessor(view, F32, false, curve.values.len(), kind);
         let interpolation = match curve.interpolation {
             Interpolation::Step => "STEP",
             Interpolation::Linear => "LINEAR",
@@ -468,13 +455,26 @@ pub fn glb_bytes_with(
     textures: &ExportTextures,
     options: &GlbOptions,
 ) -> Result<Vec<u8>> {
+    if options.compress {
+        // Floats in scene order, then quantized, reordered and encoded in one place.
+        let plain = write_glb(scene, textures, false, false)?;
+        return compress_glb(&plain, options);
+    }
+    write_glb(scene, textures, options.quantize, options.optimize)
+}
+
+/// A GLB without compression: `KHR_mesh_quantization` integers when `quantize`, meshes
+/// through [`optimize_mesh`] when `optimize`.
+fn write_glb(
+    scene: &Scene,
+    textures: &ExportTextures,
+    quantize: bool,
+    optimize: bool,
+) -> Result<Vec<u8>> {
     let mut bin = Bin {
         data: Vec::new(),
         views: Vec::new(),
         accessors: Vec::new(),
-        compress: options.compress.then_some(options.codec),
-        filters: options.quantize,
-        fallback: 0,
         quantized: false,
     };
     let mut images = Vec::new();
@@ -528,7 +528,7 @@ pub fn glb_bytes_with(
         .collect::<Result<_>>()?;
 
     let optimized: Vec<Mesh>;
-    let source = if options.optimize {
+    let source = if optimize {
         optimized = scene
             .meshes
             .iter()
@@ -550,7 +550,7 @@ pub fn glb_bytes_with(
     for (mi, mesh) in source.iter().enumerate() {
         mesh.validate()?;
         let flat3 = |v: &[glam::Vec3]| v.iter().flat_map(|p| p.to_array()).collect::<Vec<f32>>();
-        let q = options.quantize;
+        let q = quantize;
         // Skinning ignores the node matrix the dequantization rides on, and morph deltas
         // would need it too.
         let skinned = mesh.skin.is_some()
@@ -611,7 +611,7 @@ pub fn glb_bytes_with(
         if let Some(c) = &mesh.colors {
             let d: Vec<f32> = c.iter().flat_map(|v| v.to_array()).collect();
             let a = match unorm16(d.iter().copied()).filter(|_| q) {
-                Some(u) => bin.accessor_color16(&d, &u),
+                Some(u) => bin.accessor_u16(&u, 4, 4, "VEC4", true),
                 None => bin.accessor_f32(&d, 4, "VEC4", false),
             };
             attrs.insert("COLOR_0".into(), json!(a));
@@ -751,17 +751,10 @@ pub fn glb_bytes_with(
     }
 
     bin.data.resize(align4(bin.data.len()), 0);
-    let mut buffers = vec![json!({ "byteLength": bin.data.len() })];
+    let buffers = vec![json!({ "byteLength": bin.data.len() })];
     let mut extensions = Vec::new();
     if bin.quantized {
         extensions.push("KHR_mesh_quantization");
-    }
-    if let Some(codec) = bin.compress.filter(|_| bin.fallback > 0) {
-        extensions.push(codec.extension());
-        buffers.push(json!({
-            "byteLength": align4(bin.fallback),
-            "extensions": { codec.extension(): { "fallback": true } }
-        }));
     }
     let mut doc = json!({
         "asset": { "version": "2.0", "generator": "farthing" },

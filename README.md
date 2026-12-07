@@ -722,30 +722,51 @@ tex.normal.insert(0, baked.textures[channels::NORMAL].image.clone());
 save_glb(&out, "far.glb", &tex)?;              // glb_bytes(&out, &tex) for memory
 ```
 
-`GlbOptions::compact()` writes a small GLB: `KHR_mesh_quantization` (16-bit positions
-and UVs, 8-bit octahedral normals and tangents), `EXT_meshopt_compression`, and the
-`optimize_mesh` ordering. three.js reads it with `GLTFLoader.setMeshoptDecoder`, and the CLI
-writes it with `--compact`. Some tools (Blender among them) can't open it, so keep plain GLB
-for authoring round trips. Skinned
-and morphed meshes keep float positions. Every export uses 16-bit indices when a mesh has
-fewer than 65,536 vertices.
+`GlbOptions::compact()` writes a small GLB the way gltfpack's `-cc` does, through polysmelt's
+meshopt encoder:
 
-Compression covers every buffer but images: vertices, indices, animation keys and inverse bind matrices,
-with meshoptimizer's codecs and filters. With quantization on, rotation keys go through the
-quaternion filter (12 bits) and other keys through the exponential filter. `MeshoptCodec`
-picks the extension:
+- every stream quantized, at low-end bits by default (`GlbOptions::LOW_END`): 12-bit
+  positions and UVs, 8-bit normals, tangents, colors and joint weights, 10-bit rotation keys
+  and 14-bit translation and scale keys;
+- identical vertices welded, and meshes in vertex cache order aiming for strips;
+- `EXT_meshopt_compression` on vertices, indices, animation keys and inverse bind matrices.
 
-- `Ext` (the default), `EXT_meshopt_compression`: the widest reader support.
-- `Khr { level }`, `KHR_meshopt_compression`: the Khronos extension, with version 1 of the
-  vertex codec and the color filter for quantized vertex colors. It is usually smaller;
-  `level` 0–9 trades encode time for size.
-  `GlbOptions::compact_khr()` (CLI: `--compact --khr`) is `compact()` with `MeshoptCodec::KHR`
-  (level 3). Older loaders may not know the KHR name yet.
+Positions stay floats through the exponential filter, so skinned and morphed meshes are
+quantized as well, and no node matrix changes. Animation tracks that hardly move keep a single
+key. three.js reads the result with `GLTFLoader.setMeshoptDecoder`, and the CLI writes it with
+`--compact`. Some tools (Blender among them) can't open it, so keep plain GLB for authoring
+round trips. Every export uses 16-bit indices when a mesh has fewer than 65,536 vertices.
+
+`GlbOptions` fields:
+
+| Field | Meaning |
+|---|---|
+| `quantize` | Quantize every stream. Without `compress`: `KHR_mesh_quantization` integers instead (16-bit positions folded into node matrices, 8-bit normals). |
+| `bits` | polysmelt's `Quantization`: bits per stream (`position`, `texcoord`, `normal`, `tangent`, `color`, `weights`, `morph`, `rotation`, `translation`, `scale`), plus an `ExpMode` for each exponential stream. Defaults to `LOW_END`. |
+| `compress` | meshopt compression. |
+| `codec` | `MeshoptCodec::Ext` (the default, widest reader support) or `MeshoptCodec::Khr { level }`. |
+| `optimize` | Reorder for the GPU and for compression. |
+| `order` | `TriangleOrder::Strip` (the default, smallest) or `TriangleOrder::Cache` (gltfpack's `-c`). |
+
+`MeshoptCodec::Khr { level }` writes `KHR_meshopt_compression`: version 1 of the vertex
+codec, plus the color filter for quantized vertex colors. `level` sets encoder effort, from 0
+to 3. Level 3 also tries the XOR deltas that suit floats. On the glTF sample models polysmelt
+measures, it came out 4–7% smaller than EXT, and 17% smaller on a morph-heavy one. Loading the KHR extension needs three.js r183 or
+later, while EXT works in any three.js with a meshopt decoder. `GlbOptions::compact_khr()`
+(CLI: `--compact --khr`) is `compact()` with `MeshoptCodec::KHR` (level 3).
 
 ```rust
 save_glb_with(&out, "far.glb", &tex, &GlbOptions::compact())?;
 save_glb_with(&out, "far_khr.glb", &tex, &GlbOptions::compact_khr())?;
+
+// Any glTF or GLB, compressed already or not, re-encoded, with stats per stream.
+let (glb, report) = farthing::io::compress_glb_report(&bytes, &GlbOptions::compact_khr())?;
 ```
+
+`compress_glb` gives the same bytes on every platform and thread count while
+`farthing::io::ENCODER_VERSION` stays the same, so put that version in the key of any cache
+of compressed output. In the CLI, `--glb-options settings.json` reads `GlbOptions` from a JSON
+file, for example `{ "quantize": true, "compress": true, "optimize": true, "bits": { "position": 14 } }`.
 
 The option structs implement `serde`, so pipeline settings can live in your asset database.
 Work runs on rayon's thread pool, and the output is the same on any thread count.

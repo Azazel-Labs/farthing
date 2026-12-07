@@ -22,7 +22,9 @@ mod obj;
 mod obj_quads;
 
 pub use gltf_export::{
-    ExportTextures, GlbOptions, MeshoptCodec, glb_bytes, glb_bytes_with, save_glb, save_glb_with,
+    CompressReport, ENCODER_VERSION, ExpMode, ExportTextures, GlbOptions, MeshoptCodec,
+    Quantization, TriangleOrder, compress_glb, compress_glb_report, glb_bytes, glb_bytes_with,
+    save_glb, save_glb_with,
 };
 pub use gltf_import::{GltfMaterial, load_gltf, load_gltf_slice, load_gltf_with};
 pub use model::{MODEL_EXTENSIONS, load_model};
@@ -316,8 +318,9 @@ mod tests {
         }
     }
 
-    /// A static terrain-like grid: u16 positions and indices, octahedral normals, meshopt
-    /// compression; every vertex comes back within quantization error.
+    /// A static terrain-like grid: 12-bit positions through the exponential filter, u16
+    /// indices, octahedral normals, meshopt compression; every vertex comes back within
+    /// quantization error and the node keeps its transform.
     #[test]
     fn compact_glb_roundtrip_grid() {
         let n = 24;
@@ -386,8 +389,15 @@ mod tests {
             doc["accessors"][a.as_u64().unwrap() as usize]["componentType"].clone()
         };
         assert_eq!(component(&prim["indices"]), 5123);
-        assert_eq!(component(&prim["attributes"]["POSITION"]), 5123);
+        assert_eq!(component(&prim["attributes"]["POSITION"]), 5126);
         assert_eq!(component(&prim["attributes"]["NORMAL"]), 5120);
+        let filters: Vec<_> = doc["bufferViews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["extensions"]["EXT_meshopt_compression"]["filter"].as_str())
+            .collect();
+        assert!(filters.contains(&"EXPONENTIAL") && filters.contains(&"OCTAHEDRAL"));
 
         let (back, _) = load_gltf_slice(&compact).unwrap();
         assert_eq!(back.triangle_count(), s.triangle_count());
@@ -395,7 +405,9 @@ mod tests {
         let bm = &back.meshes[inst.mesh];
         bm.validate().unwrap();
         assert_eq!(bm.vertex_count(), p.len());
-        let tolerance = 10.0 / 65535.0;
+        assert_eq!(inst.transform, s.instances[0].transform);
+        // 12 bits of mantissa on the largest coordinate, 7.
+        let tolerance = 8.0 / 2048.0;
         for (i, &q) in bm.positions.iter().enumerate() {
             let w = inst.transform.transform_point3(q) - Vec3::new(5.0, 0.0, -2.0);
             let (j, d) = p
@@ -411,6 +423,49 @@ mod tests {
                 .normalize();
             assert!(nb.dot(normals[j]) > 0.99);
         }
+    }
+
+    /// Settings files: fields left out take their defaults, and the low-end bits are the
+    /// defaults.
+    #[test]
+    fn glb_options_serialize() {
+        let o: GlbOptions =
+            serde_json::from_str(r#"{ "quantize": true, "bits": { "position": 14 } }"#).unwrap();
+        assert!(o.quantize && !o.compress);
+        assert_eq!(o.bits.position, 14);
+        assert_eq!(o.bits.normal, GlbOptions::LOW_END.normal);
+        assert_eq!(o.order, TriangleOrder::Strip);
+        let khr = GlbOptions::compact_khr();
+        let text = serde_json::to_string(&khr).unwrap();
+        assert_eq!(serde_json::from_str::<GlbOptions>(&text).unwrap(), khr);
+        assert_eq!(GlbOptions::compact().bits, GlbOptions::LOW_END);
+    }
+
+    /// `compress_glb` re-encodes any GLB, compressed already or not, the same way each time,
+    /// and reports each stream.
+    #[test]
+    fn compress_glb_reencodes() {
+        let s = sample_scene();
+        let plain = glb_bytes(&s, &ExportTextures::default()).unwrap();
+        let ext = compress_glb(&plain, &GlbOptions::compact()).unwrap();
+        let (khr, report) = compress_glb_report(&ext, &GlbOptions::compact_khr()).unwrap();
+        let again = compress_glb(&ext, &GlbOptions::compact_khr()).unwrap();
+        assert!(
+            khr == again,
+            "the same input and options give the same bytes"
+        );
+        assert_eq!(report.bytes_after, khr.len());
+        assert!(!report.views.is_empty());
+        assert!(
+            glb_json(&khr)["extensionsRequired"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e == "KHR_meshopt_compression")
+        );
+        let (back, _) = load_gltf_slice(&khr).unwrap();
+        assert_eq!(back.triangle_count(), 2);
+        assert!(compress_glb(b"not a glb", &GlbOptions::compact()).is_err());
     }
 
     /// A `.gltf` whose buffer is a separate file, resolved by name (as from a zip archive),

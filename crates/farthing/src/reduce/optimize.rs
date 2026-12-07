@@ -33,11 +33,14 @@ fn vertex_score(cache_pos: Option<usize>, valence: u32) -> f32 {
         Some(p) if p < 3 => 0.75,
         Some(p) => {
             let s = 1.0 - (p - 3) as f32 / (CACHE - 3) as f32;
-            s.powf(1.5)
+            // s^1.5 and v^-0.5 through `sqrt`, which IEEE 754 rounds exactly everywhere:
+            // `powf` comes from the platform's math library, so the order could differ by
+            // target.
+            s * s.sqrt()
         }
         None => 0.0,
     };
-    score += 2.0 * (valence as f32).powf(-0.5);
+    score += 2.0 / (valence as f32).sqrt();
     score
 }
 

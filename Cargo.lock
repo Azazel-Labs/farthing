@@ -322,7 +322,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "farthing"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "glam 0.34.3",
  "gltf",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "farthing-cli"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -786,9 +786,9 @@ dependencies = [
 
 [[package]]
 name = "polysmelt"
-version = "0.22.0"
+version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ca9d9e3f089061b1fff98acb828960255e7460a7dc70088b55e75c8485bdff5"
+checksum = "f8afac1e629f41e35a405bdb08f2a155555434607f74767f156e64cb50858aa3"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",
@@ -800,6 +800,7 @@ dependencies = [
  "openusd",
  "openusd-schemas",
  "quick-xml",
+ "serde",
  "serde_json",
  "zip 9.6.0",
 ]

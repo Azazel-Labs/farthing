@@ -13,7 +13,7 @@ use farthing::{Mesh, Scene};
 use glam::Vec4;
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 #[derive(Parser)]
@@ -25,21 +25,23 @@ use std::time::Instant;
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
-    /// Write compact GLBs: quantized (KHR_mesh_quantization) and meshopt-compressed
-    /// (EXT_meshopt_compression). three.js, Babylon.js and gltfpack read them; some
-    /// tools do not.
+    /// Write compact GLBs: quantized at low-end bits, reordered and meshopt-compressed
+    /// (EXT_meshopt_compression), as gltfpack -cc does. three.js, Babylon.js and gltfpack read
+    /// them; some tools do not.
     #[arg(long, global = true)]
     compact: bool,
     /// With `--compact`, compress with KHR_meshopt_compression instead: smaller, for viewers
-    /// that read the newer extension.
+    /// that read the newer extension (three.js r183 or later).
     #[arg(long, global = true, requires = "compact")]
     khr: bool,
+    /// Write GLBs with these options: a JSON file of `GlbOptions` fields (`quantize`, `bits`,
+    /// `compress`, `codec`, `optimize`, `order`); fields left out take their defaults.
+    #[arg(long, global = true, value_name = "FILE", conflicts_with = "compact")]
+    glb_options: Option<PathBuf>,
 }
 
-/// `--compact`, for `save`.
-static COMPACT: AtomicBool = AtomicBool::new(false);
-/// `--khr`, for `save`.
-static KHR: AtomicBool = AtomicBool::new(false);
+/// How `save` writes GLBs, from `--compact`, `--khr` or `--glb-options`.
+static GLB_OPTIONS: OnceLock<Option<farthing::io::GlbOptions>> = OnceLock::new();
 
 #[derive(Clone, Copy, ValueEnum)]
 enum ImpostorType {
@@ -392,14 +394,8 @@ fn save(s: &Scene, p: &Path) -> Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let glb = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb"));
-    if glb && COMPACT.load(Ordering::Relaxed) {
-        use farthing::io::{ExportTextures, GlbOptions, save_glb_with};
-        let options = if KHR.load(Ordering::Relaxed) {
-            GlbOptions::compact_khr()
-        } else {
-            GlbOptions::compact()
-        };
-        save_glb_with(s, p, &ExportTextures::default(), &options)
+    if let (true, Some(Some(options))) = (glb, GLB_OPTIONS.get()) {
+        farthing::io::save_glb_with(s, p, &farthing::io::ExportTextures::default(), options)
     } else {
         farthing::io::save(s, p)
     }
@@ -512,8 +508,20 @@ fn hlod_tree(
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    COMPACT.store(cli.compact, Ordering::Relaxed);
-    KHR.store(cli.khr, Ordering::Relaxed);
+    let options = match (&cli.glb_options, cli.compact, cli.khr) {
+        (Some(path), ..) => {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            Some(
+                serde_json::from_str(&text)
+                    .with_context(|| format!("parsing {}", path.display()))?,
+            )
+        }
+        (None, true, true) => Some(farthing::io::GlbOptions::compact_khr()),
+        (None, true, false) => Some(farthing::io::GlbOptions::compact()),
+        (None, false, _) => None,
+    };
+    GLB_OPTIONS.set(options).ok();
     let t0 = Instant::now();
     match cli.cmd {
         Cmd::Info { input } => {
