@@ -340,7 +340,7 @@ dependencies = [
  "serde",
  "serde_json",
  "wasm-bindgen",
- "zip 9.5.1",
+ "zip",
 ]
 
 [[package]]
@@ -587,9 +587,9 @@ dependencies = [
 
 [[package]]
 name = "image-webp"
-version = "0.2.4"
+version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
 dependencies = [
  "byteorder-lite",
  "quick-error",
@@ -852,7 +852,7 @@ dependencies = [
  "naga-types",
  "num-traits",
  "once_cell",
- "rustc-hash",
+ "rustc-hash 1.1.0",
  "spirv",
  "thiserror",
  "unicode-ident",
@@ -866,7 +866,7 @@ checksum = "14474170feb673cfb18b3565111a9869797cc1d290fb9ec969c53f5e1e231c6d"
 dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
- "rustc-hash",
+ "rustc-hash 1.1.0",
  "thiserror",
 ]
 
@@ -995,9 +995,9 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openusd"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54f38d869c64c96492e1a482fb621eda620d120d91dbe93072112ee315a8923c"
+checksum = "caf1d3030ab9442f205c20a6c551754f4bc4b8e6727e49f915c4f482345c7dc5"
 dependencies = [
  "bitflags",
  "bytemuck",
@@ -1007,17 +1007,19 @@ dependencies = [
  "lz4_flex",
  "num-traits",
  "regex-lite",
+ "rustc-hash 2.1.5",
  "strum",
  "thiserror",
  "windows-sys",
- "zip 8.6.0",
+ "zip",
+ "zmij",
 ]
 
 [[package]]
 name = "openusd-build"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ffbbcc78f97548fe2e4c6eaa164f6ec25414c6f685c73ee547504a7bc2361c6"
+checksum = "6d659e0709efed1fbd1716ef3177d5ebe75974e269c55eb79d75d361805f15d8"
 dependencies = [
  "openusd",
  "prettyplease",
@@ -1031,9 +1033,9 @@ dependencies = [
 
 [[package]]
 name = "openusd-schemas"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "841935b1f1445c20c139f42478566459fac7b8830da0358d735526a7415057f4"
+checksum = "bb4814d6ad33935128eb8e28027ccbdcabd5343768d0a80b712988cf7f56e9af"
 dependencies = [
  "derive_more",
  "openusd",
@@ -1080,6 +1082,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
+name = "pixelsmelt"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbbecb2eab446211a551ca7e08956b61ff51bb71a3d09d66b349ae0133670bdd"
+dependencies = [
+ "flate2",
+ "image-webp",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1106,9 +1118,9 @@ checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
 
 [[package]]
 name = "polysmelt"
-version = "0.24.1"
+version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8afac1e629f41e35a405bdb08f2a155555434607f74767f156e64cb50858aa3"
+checksum = "0ebeb3ac39190747be71155f061ea58c71cb27383ed31040c7866c1874ed4770"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",
@@ -1116,13 +1128,13 @@ dependencies = [
  "draco-core",
  "fdeflate",
  "flate2",
- "image-webp",
  "openusd",
  "openusd-schemas",
+ "pixelsmelt",
  "quick-xml",
  "serde",
  "serde_json",
- "zip 9.5.1",
+ "zip",
 ]
 
 [[package]]
@@ -1294,6 +1306,12 @@ name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
+
+[[package]]
+name = "rustc-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustc_version"
@@ -1544,12 +1562,6 @@ checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typed-path"
-version = "0.12.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c"
-
-[[package]]
-name = "typed-path"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
@@ -1719,7 +1731,7 @@ dependencies = [
  "portable-atomic",
  "profiling",
  "raw-window-handle",
- "rustc-hash",
+ "rustc-hash 1.1.0",
  "smallvec",
  "thiserror",
  "wgpu-core-deps-apple",
@@ -2015,20 +2027,6 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "8.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
-dependencies = [
- "crc32fast",
- "flate2",
- "indexmap",
- "memchr",
- "typed-path 0.12.4",
- "zopfli",
-]
-
-[[package]]
-name = "zip"
 version = "9.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3476fd497ac8af5b1ec7b51acab7bef380f7e8dd8e0487595bafd839417a302"
@@ -2041,7 +2039,7 @@ dependencies = [
  "libc",
  "memchr",
  "nix",
- "typed-path 0.13.0",
+ "typed-path",
  "windows-sys",
  "zeroize",
  "zopfli",
